@@ -1,0 +1,122 @@
+name: Validate App PRs
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Validate app folders
+        run: |
+          node << 'EOF'
+          const fs = require('node:fs');
+          const path = require('node:path');
+
+          const SLUG_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+          const REPO_RE = /^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/;
+          const errors = [];
+          const validated = [];
+
+          for (const entry of fs.readdirSync('.', { withFileTypes: true })) {
+            if (!entry.isDirectory()) continue;
+            if (entry.name.startsWith('.') || entry.name.startsWith('_')) continue;
+
+            const slug = entry.name;
+            if (!SLUG_RE.test(slug)) {
+              errors.push('' + slug + '/: invalid folder slug');
+              continue;
+            }
+            const missing = ['README.md', 'releases.conf'].filter((f) => !fs.existsSync(path.join(slug, f)));
+            if (missing.length) {
+              errors.push('' + slug + '/: missing required file(s): ' + missing.join(', '));
+              continue;
+            }
+            const readme = fs.readFileSync(path.join(slug, 'README.md'), 'utf8').replace(/\r\n/g, '\n');
+            const fm = readme.match(/^---\n([\s\S]*?)\n---/);
+            if (!fm) {
+              errors.push('' + slug + '/README.md: missing YAML frontmatter');
+            } else {
+              for (const field of ['title', 'homepage', 'version']) {
+                if (!new RegExp('^' + field + ':\\s*\\S+', 'm').test(fm[1])) {
+                  errors.push('' + slug + '/README.md: missing frontmatter field ' + field + '');
+                }
+              }
+              const hp = fm[1].match(/^homepage:\s*(.+)$/m);
+              if (!hp || !/^https?:\/\//i.test(hp[1].trim().replace(/^['"]|['"]$/g, ''))) {
+                errors.push('' + slug + '/README.md: homepage must start with https:// or http://');
+              }
+            }
+            const conf = fs.readFileSync(path.join(slug, 'releases.conf'), 'utf8').replace(/\r\n/g, '\n');
+            const src = conf.match(/^github_sources\s*=\s*(.+)$/m);
+            if (!src || !REPO_RE.test(src[1].trim())) {
+              errors.push('' + slug + '/releases.conf: must define github_sources = owner/repo');
+            }
+            if (!/^tag_prefix\s*=/m.test(conf)) {
+              errors.push('' + slug + '/releases.conf: must define 	ag_prefix');
+            }
+            if (!errors.some((e) => e.startsWith('' + slug + '/'))) {
+              validated.push(slug);
+            }
+          }
+
+          const lines = [
+            '<!-- wno-winapp-validator -->',
+            errors.length === 0
+              ? '### ✅ All wno-winapp rules passed — ready for maintainer review!'
+              : '### ❌ Validation failed — please fix the issues below',
+            '',
+            '- **Validated app(s):** ' + (validated.length ? validated.map((s) => '' + s + '').join(', ') : '_none_'),
+            '- **Required files:** README.md, eleases.conf',
+            '- **Merge policy:** Manual maintainer review required (PRs are never auto-merged)',
+          ];
+          if (errors.length) {
+            lines.push('', '#### Errors', ...errors.map((e) => '- ' + e));
+          }
+          fs.writeFileSync('pr-report.md', lines.join('\n') + '\n', 'utf8');
+          if (errors.length) {
+            console.error(errors.join('\n'));
+            process.exit(1);
+          }
+          console.log('Validated ' + validated.length + ' app(s)');
+          EOF
+      - name: Post or update PR comment
+        if: always()
+        continue-on-error: true
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('node:fs');
+            if (!fs.existsSync('pr-report.md')) return;
+            const body = fs.readFileSync('pr-report.md', 'utf8');
+            const marker = '<!-- wno-winapp-validator -->';
+            const { data: comments } = await github.rest.issues.listComments({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+            });
+            const existing = comments.find((c) => c.body && c.body.includes(marker));
+            if (existing) {
+              await github.rest.issues.updateComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                comment_id: existing.id,
+                body,
+              });
+            } else {
+              await github.rest.issues.createComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: context.issue.number,
+                body,
+              });
+            }
