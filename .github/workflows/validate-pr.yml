@@ -72,11 +72,11 @@ jobs:
           const lines = [
             '<!-- wno-winapp-validator -->',
             errors.length === 0
-              ? '### âœ… All wno-winapp rules passed â€” ready for maintainer review!'
-              : '### âŒ Validation failed â€” please fix the issues below',
+              ? '###  All wno-winapp rules passed  ready for maintainer review!'
+              : '###  Validation failed  please fix the issues below',
             '',
             '- **Validated app(s):** ' + (validated.length ? validated.map((s) => '' + s + '').join(', ') : '_none_'),
-            '- **Required files:** README.md, eleases.conf',
+            '- **Required files:** README.md, releases.conf',
             '- **Merge policy:** Manual maintainer review required (PRs are never auto-merged)',
           ];
           if (errors.length) {
